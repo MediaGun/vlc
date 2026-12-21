@@ -1,22 +1,20 @@
 name: CI Build Dev
 run-name: Build project by ${{ github.actor }}
 
+# Full builds only run for merges into mg-ci and for mg-* release tags.
+# Pull requests are checked by pr-check.yaml instead.
 on:
   push:
     branches:
-      - master
       - mg-ci
     tags:
       - "mg-*"
-  pull_request:
-    types: [opened, reopened, synchronize]
-    branches:
-      - master
-      - mg-ci
   workflow_dispatch:
 
+# One queue per branch/tag, so a push to mg-ci can never cancel a pending
+# release (tag) run, or the other way round.
 concurrency:
-  group: ${{ github.workflow }}
+  group: ${{ github.workflow }}-${{ github.ref }}
 
 permissions:
   contents: write
@@ -25,76 +23,18 @@ permissions:
 jobs:
   build_linux:
     name: Build for Linux
-    runs-on: [ ubuntu-22.04 ]
-
     strategy:
       matrix:
         cfg:
           - { id: ubuntu2204,  docker: "ghcr.io/mediagun/dockerimages/vlc-ubuntu2204@sha256:ff96def665c9779e6718abc3f4bc0c00b745340ff89d57f28917838efb44cf45" }
           - { id: ubuntu2404,  docker: "ghcr.io/mediagun/dockerimages/vlc-ubuntu2404@sha256:a2b5fab822715265dcd8855554db76c155f89ac46c4483a5e659859ba431eb9d" }
-
-    container:
-      image: ${{ matrix.cfg.docker }}
-      options: '--user root'
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
-
     permissions:
+      contents: read
       packages: read
-
-    env:
-      install_prefix: '/vlc/install_dir_linux'
-
-    steps:
-      - name: Check out repository code
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref }}
-
-      - name: Permissions
-        run: chown -R root:root .
-
-      - name: Bootstrap
-        run: ./bootstrap
-
-      - name: Build contribs
-        run: |
-          mkdir -p contrib/build-native
-          cd contrib/build-native
-          ../bootstrap \
-              --disable-gnuv3 --disable-sout \
-              --disable-basu --disable-protobuf --disable-medialibrary \
-              --disable-jinja --disable-microdns --disable-chromaprint --disable-nfs \
-              --disable-protoc --disable-shout --disable-smb2 --disable-sqlite \
-              --disable-vncclient --disable-upnp --disable-libplacebo --disable-cddb \
-              --disable-librist --disable-live555 --disable-lua --disable-luac \
-              --disable-xcb --disable-x264 --disable-x265 --disable-vpx --disable-srt
-          make -j$(nproc)
-
-      - name: Configuration
-        # libva (va-api) backend is disabled for now
-        run: |
-          ./configure --prefix=${{ env.install_prefix }} \
-          --disable-lua --enable-merge-ffmpeg \
-          --disable-qt --disable-nls --enable-pdb --disable-debug \
-          --disable-xcb --disable-sout --disable-goom \
-          --disable-libva
-
-      - name: Build
-        run: make -j$(nproc)
-
-      - name: Install
-        run: make install
-
-      - name: 'Tar files (to preserve symlinks)'
-        run: tar -cvzf libvlc4-linux-${{ matrix.cfg.id }}.tar.gz -C ${{ env.install_prefix }} .
-
-      - name: Publish
-        uses: actions/upload-artifact@v4
-        with:
-          name: libvlc4-linux-${{ matrix.cfg.id }}
-          path: libvlc4-linux-${{ matrix.cfg.id }}.tar.gz
+    uses: ./.github/workflows/build-linux.yaml
+    with:
+      id: ${{ matrix.cfg.id }}
+      docker: ${{ matrix.cfg.docker }}
 
   build_windows:
     name: Build for Windows
@@ -129,16 +69,19 @@ jobs:
 
   build_macos:
     name: Build for MacOS
-    runs-on: [ macos-13 ]
+    # macos-13 was retired by GitHub in December 2025: jobs asking for it are
+    # never picked up. Build each arch natively.
+    runs-on: ${{ matrix.cfg.runner }}
     strategy:
       matrix:
-        arch: [x86_64, aarch64]
+        cfg:
+          - { arch: x86_64,  runner: macos-15-intel }
+          - { arch: aarch64, runner: macos-15 }
 
     env:
 
       CONTRIBFLAGS: --disable-qt --disable-sout --disable-medialibrary --disable-cddb --disable-chromaprint --disable-microdns --disable-vnc --disable-x265 --disable-shout --disable-rav1e --disable-vpx --disable-x264 --disable-x262 --disable-aom --disable-twolame --disable-librist --disable-ncurses --disable-fluid --disable-aribb25 --disable-xcb --disable-asdcplib --disable-protobuf --enable-gnutls --enable-gpg-error --enable-libtasn1 --enable-harfbuzz --enable-iconv --enable-png --enable-regex --enable-nettle
       VLC_CONFIGURE_ARGS: --disable-macosx --disable-sparkle --disable-osx-notifications  --disable-sout --disable-shout --disable-ncurses --disable-twolame --disable-vlm --disable-vlc --disable-nls --disable-chromecast --disable-dc1394 --disable-dv1394 --disable-aribb25
-      VLC_PATH: /usr/local/bin
       #don't import pkg from homebrew
       PKG_CONFIG_LIBDIR: /usr/lib/pkgconfig
 
@@ -155,24 +98,29 @@ jobs:
           echo "${BREW_PREFIX}/opt/bison/bin" >> $GITHUB_PATH
           echo "${BREW_PREFIX}/opt/libtool/libexec/gnubin" >> $GITHUB_PATH
           echo "${BREW_PREFIX}/opt/m4/bin" >> $GITHUB_PATH
-          brew uninstall selenium-server composer kotlin geckodriver azure-cli aria2 gradle php aws-sam-cli maven
+          # python3 location for build.sh (/usr/local on Intel, /opt/homebrew on Apple Silicon)
+          echo "VLC_PATH=${BREW_PREFIX}/bin" >> $GITHUB_ENV
+          # Remove packages that conflict with contribs; not every image has all of them
+          for pkg in selenium-server composer kotlin geckodriver azure-cli aria2 gradle php aws-sam-cli maven; do
+            brew uninstall --ignore-dependencies "$pkg" 2>/dev/null || true
+          done
           brew autoremove
 
       - name: Build
         shell: bash
-        run: ./extras/package/macosx/build.sh -a ${{matrix.arch}} -d -i s -c
+        run: ./extras/package/macosx/build.sh -a ${{ matrix.cfg.arch }} -d -i s -c
 
       - name: Publish
         uses: actions/upload-artifact@v4
         with:
-          name: libvlc4-macos-${{matrix.arch}}
+          name: libvlc4-macos-${{ matrix.cfg.arch }}
           #tarball is already compressed
           compression-level: 0
           path: ./vlc-macos-sdk-4.0.0-dev.tar.gz
 
   build_macos_universal:
     name: Build for MacOS (universal)
-    runs-on: [ macos-13 ]
+    runs-on: [ macos-15 ]
     needs: [ build_macos ]
 
     steps:

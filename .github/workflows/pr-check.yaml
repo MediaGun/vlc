@@ -1,0 +1,32 @@
+# Checks pull requests into mg-ci: libVLC must still build. This is a quick
+# Linux-only check; the full Linux/Windows/macOS build (mediagun.yaml) runs
+# once the PR is merged into mg-ci.
+name: PR Check
+run-name: Check PR #${{ github.event.pull_request.number }} by ${{ github.actor }}
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+    branches:
+      - mg-ci
+
+# A new push to the PR cancels the check still running for the old commits.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build_linux:
+    name: Build for Linux
+    if: ${{ !github.event.pull_request.draft }}
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/build-linux.yaml
+    with:
+      id: ubuntu2404
+      docker: "ghcr.io/mediagun/dockerimages/vlc-ubuntu2404@sha256:a2b5fab822715265dcd8855554db76c155f89ac46c4483a5e659859ba431eb9d"
+      publish: false
