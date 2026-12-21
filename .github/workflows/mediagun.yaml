@@ -43,6 +43,16 @@ jobs:
 
     env:
       install_prefix: '/vlc/install_dir_linux'
+      # Keep identical in mediagun.yaml and pr-check.yaml: it is part of the
+      # contrib cache key, so both workflows share the cached contribs.
+      CONTRIB_FLAGS: >-
+        --disable-gnuv3 --disable-sout
+        --disable-basu --disable-protobuf --disable-medialibrary
+        --disable-jinja --disable-microdns --disable-chromaprint --disable-nfs
+        --disable-protoc --disable-shout --disable-smb2 --disable-sqlite
+        --disable-vncclient --disable-upnp --disable-libplacebo --disable-cddb
+        --disable-librist --disable-live555 --disable-lua --disable-luac
+        --disable-xcb --disable-x264 --disable-x265 --disable-vpx --disable-srt
 
     steps:
       - name: Check out repository code
@@ -56,19 +66,40 @@ jobs:
       - name: Bootstrap
         run: ./bootstrap
 
+      # Contribs are cached: they are rebuilt only when the Docker image, the
+      # contrib flags or the contrib sources (contrib/src, contrib/bootstrap)
+      # change.
+      - name: Contrib cache key
+        id: contrib
+        env:
+          IMAGE: ${{ matrix.cfg.docker }}
+        run: |
+          echo "dir=contrib/$(cc -dumpmachine)" >> "$GITHUB_OUTPUT"
+          cfg=$(printf '%s\n%s\n' "$IMAGE" "$CONTRIB_FLAGS" | sha256sum | cut -c1-16)
+          echo "key=vlc-contrib-${{ matrix.cfg.id }}-$cfg-${{ hashFiles('contrib/src/**', 'contrib/bootstrap') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore contribs
+        id: contrib_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.contrib.outputs.dir }}
+          key: ${{ steps.contrib.outputs.key }}
+
       - name: Build contribs
+        if: steps.contrib_cache.outputs.cache-hit != 'true'
         run: |
           mkdir -p contrib/build-native
           cd contrib/build-native
-          ../bootstrap \
-              --disable-gnuv3 --disable-sout \
-              --disable-basu --disable-protobuf --disable-medialibrary \
-              --disable-jinja --disable-microdns --disable-chromaprint --disable-nfs \
-              --disable-protoc --disable-shout --disable-smb2 --disable-sqlite \
-              --disable-vncclient --disable-upnp --disable-libplacebo --disable-cddb \
-              --disable-librist --disable-live555 --disable-lua --disable-luac \
-              --disable-xcb --disable-x264 --disable-x265 --disable-vpx --disable-srt
+          ../bootstrap $CONTRIB_FLAGS
           make -j$(nproc)
+
+      # Saved right away, so a later failure (build, tests) doesn't lose it
+      - name: Save contribs
+        if: steps.contrib_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.contrib.outputs.dir }}
+          key: ${{ steps.contrib.outputs.key }}
 
       - name: Configuration
         # libva (va-api) backend is disabled for now
