@@ -41,6 +41,13 @@ ifndef WITH_OPTIMIZATION
 BLURAY_CONF += --disable-optimizations
 endif
 
+ifdef HAVE_DARWIN_OS
+# The BD-J jar (Blu-ray Java menus) is compiled with -source/-target 5,
+# which JDK 12+ rejects: the macOS runners only have recent JDKs. Without
+# it, libbluray still plays discs, only BD-J menus are unavailable.
+BLURAY_CONF += --disable-bdjava-jar
+endif
+
 $(TARBALLS)/libbluray-$(BLURAY_VERSION).tar.bz2:
 	$(call download,$(BLURAY_URL))
 
