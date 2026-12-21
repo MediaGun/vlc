@@ -162,6 +162,8 @@ jobs:
     # never picked up. Build each arch natively.
     runs-on: ${{ matrix.cfg.runner }}
     strategy:
+      # Let both archs finish: a failure in one must not hide the other's
+      fail-fast: false
       matrix:
         cfg:
           - { arch: x86_64,  runner: macos-15-intel }
