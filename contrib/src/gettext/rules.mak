@@ -44,6 +44,13 @@ endif
 
 DEPS_gettext = iconv $(DEPS_iconv) libxml2 $(DEPS_libxml2)
 
+ifdef HAVE_ANDROID
+GETTEXT_RUNTIME_ONLY := 1
+endif
+ifdef HAVE_DARWIN_OS
+GETTEXT_RUNTIME_ONLY := 1
+endif
+
 GETTEXT_CONF = \
 	--disable-relocatable \
 	--disable-java \
@@ -69,7 +76,7 @@ endif
 	$(MAKEBUILDDIR)
 	$(MAKECONFIGURE) $(GETTEXT_CONF)
 	+$(MAKEBUILD) -C gettext-runtime
-ifndef HAVE_ANDROID
+ifndef GETTEXT_RUNTIME_ONLY
 	# build libgettextpo first so we can use its textstyle.h and unistd.h (fsync)
 	+$(MAKEBUILD) -C gettext-tools -C libgettextpo
 	cd $(BUILD_DIR) && cp gettext-tools/libgettextpo/textstyle.h gettext-tools/src/textstyle.h
@@ -77,7 +84,11 @@ ifndef HAVE_ANDROID
 	+$(MAKEBUILD) -C gettext-tools
 	+$(MAKEBUILD) -C gettext-tools install
 else
-	# Android 32bits does not have localeconv
+	# Only libintl, the m4 macros and autopoint: no compiled gettext tools.
+	# Android 32bits does not have localeconv. On macOS, libgettextpo
+	# doesn't build with the macOS 15.4+ SDK (its renamed strchrnul
+	# replacement inherits the SDK's macOS 15.4 availability), and nothing
+	# needs the tools there (upstream VLC no longer builds them at all).
 	+$(MAKEBUILD) -C gettext-tools/misc
 	+$(MAKEBUILD) -C gettext-tools/m4
 	+$(MAKEBUILD) -C gettext-tools/misc install
