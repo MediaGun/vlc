@@ -117,7 +117,12 @@ vlcSetSymbolEnvironment() {
     # - Added symbols in macOS 10.15 / iOS 13 / tvOS 13
     # - Added symbol in macOS 15.4 (link-detected with the macOS 15.4+ SDK,
     #   then rejected by -Wunguarded-availability-new: breaks gettext)
+    #
+    # ac_cv_prog_cc_c23: autoconf 2.73 adds -std=gnu23 to CC but not OBJC
+    #                    breaking libtool's ObjC tag inference.
     "${cmd}" "$@" \
+    \
+    ac_cv_prog_cc_c23=no \
     \
     ac_cv_func_basename_r=no \
     ac_cv_func_clock_getres=no \
