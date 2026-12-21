@@ -570,7 +570,7 @@ int OpenDecoder(vlc_object_t *o)
     decoder_t *dec = container_of(o, decoder_t, obj);
     if (dec->fmt_in->i_codec != VLC_CODEC_VP8 && dec->fmt_in->i_codec != VLC_CODEC_VP9)
         return VLC_ENOTSUP;
-    if (dec->fmt_in->i_level == 0 || dec->fmt_in->i_level == -1)
+    if (!es_format_HasVpxAlpha(dec->fmt_in))
         return VLC_ENOTSUP;
 
     vpx_alpha *p_sys = vlc_obj_calloc(o, 1, sizeof(*p_sys));
@@ -593,7 +593,7 @@ int OpenDecoder(vlc_object_t *o)
         fmt.i_codec = VLC_CODEC_VP8;
     else
         fmt.i_codec = VLC_CODEC_VP9;
-    fmt.i_level = 0;
+    fmt.i_level &= ~0x1000;
     decoder_Init( &p_sys->opaque->dec, &p_sys->opaque->fmt_in, &fmt );
     vlc_picture_chain_Init(&p_sys->opaque->decoded);
     es_format_Init(&p_sys->opaque->fmt_out, VIDEO_ES, 0);
