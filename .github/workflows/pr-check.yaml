@@ -1,6 +1,7 @@
-# Checks pull requests into mg-ci: libVLC must still build. This is a quick
-# Linux-only check; the full Linux/Windows/macOS build (mediagun.yaml) runs
-# once the PR is merged into mg-ci.
+# Checks pull requests into mg-ci: libVLC must build on Linux, and a set of
+# fast unit tests that need no network, display or external media must pass.
+# The full Linux/Windows/macOS build (mediagun.yaml) runs once the PR is
+# merged into mg-ci.
 name: PR Check
 run-name: Check PR #${{ github.event.pull_request.number }} by ${{ github.actor }}
 
@@ -19,14 +20,99 @@ permissions:
   contents: read
 
 jobs:
-  build_linux:
-    name: Build for Linux
+  check_linux:
+    name: Build and test on Linux
     if: ${{ !github.event.pull_request.draft }}
+    runs-on: [ ubuntu-22.04 ]
+
+    container:
+      image: "ghcr.io/mediagun/dockerimages/vlc-ubuntu2404@sha256:a2b5fab822715265dcd8855554db76c155f89ac46c4483a5e659859ba431eb9d"
+      options: '--user root'
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+
     permissions:
       contents: read
       packages: read
-    uses: ./.github/workflows/build-linux.yaml
-    with:
-      id: ubuntu2404
-      docker: "ghcr.io/mediagun/dockerimages/vlc-ubuntu2404@sha256:a2b5fab822715265dcd8855554db76c155f89ac46c4483a5e659859ba431eb9d"
-      publish: false
+
+    env:
+      # Core unit tests (src/): pure helpers, no modules or media needed.
+      SRC_TESTS: >-
+        test_block test_dictionary test_executor test_i18n_atof test_interrupt
+        test_jaro_winkler test_list test_md5 test_objects_cxx test_picture_pool
+        test_sort test_timer test_url test_utf8 test_xmlent test_headers
+        test_mrl_helpers test_arrays test_vector test_shared_data_ptr
+        test_playlist test_randomizer test_media_source test_extensions
+        test_thread test_diffutil test_cpp_list
+      # test/: libVLC API on the built-in mock demuxer, core and module tests
+      # that use synthetic data. Left out: anything needing network, a
+      # display/OpenGL, lua, medialibrary, stream output, or long playback.
+      LIBVLC_TESTS: >-
+        test_libvlc_core test_libvlc_equalizer test_libvlc_media
+        test_libvlc_media_player
+        test_src_config_chain test_src_clock_clock test_src_misc_ancillary
+        test_src_misc_variables test_src_misc_bits test_src_misc_epg
+        test_src_input_stream_fifo
+        test_modules_packetizer_helpers test_modules_packetizer_hxxx
+        test_modules_packetizer_h264 test_modules_packetizer_hevc
+        test_modules_packetizer_mpegvideo test_modules_codec_hxxx_helper
+        test_modules_demux_timestamps_filter test_modules_demux_ts_pes
+
+    steps:
+      - name: Check out repository code
+        uses: actions/checkout@v4
+
+      - name: Permissions
+        run: chown -R root:root .
+
+      - name: Bootstrap
+        run: ./bootstrap
+
+      # Same contribs and configure flags as the Linux job of mediagun.yaml
+      # (except --disable-debug, see below): keep them in sync.
+      - name: Build contribs
+        run: |
+          mkdir -p contrib/build-native
+          cd contrib/build-native
+          ../bootstrap \
+              --disable-gnuv3 --disable-sout \
+              --disable-basu --disable-protobuf --disable-medialibrary \
+              --disable-jinja --disable-microdns --disable-chromaprint --disable-nfs \
+              --disable-protoc --disable-shout --disable-smb2 --disable-sqlite \
+              --disable-vncclient --disable-upnp --disable-libplacebo --disable-cddb \
+              --disable-librist --disable-live555 --disable-lua --disable-luac \
+              --disable-xcb --disable-x264 --disable-x265 --disable-vpx --disable-srt
+          make -j$(nproc)
+
+      # Unlike the release build, no --disable-debug: most VLC tests check
+      # their results with assert(), which --disable-debug (NDEBUG) turns off.
+      # libva (va-api) backend is disabled for now
+      - name: Configuration
+        run: |
+          ./configure \
+          --disable-lua --enable-merge-ffmpeg \
+          --disable-qt --disable-nls --enable-pdb \
+          --disable-xcb --disable-sout --disable-goom \
+          --disable-libva
+
+      - name: Build
+        run: make -j$(nproc)
+
+      # Only the listed test programs are built and run (overriding
+      # check_PROGRAMS/TESTS), so tests for disabled features are not built.
+      - name: Unit tests (core)
+        timeout-minutes: 10
+        run: make -C src -j$(nproc) check check_PROGRAMS="$SRC_TESTS" TESTS="$SRC_TESTS check_symbols"
+
+      - name: Unit tests (libVLC and modules)
+        timeout-minutes: 10
+        run: make -C test -j$(nproc) check check_PROGRAMS="$LIBVLC_TESTS" TESTS="$LIBVLC_TESTS"
+
+      - name: Test logs
+        if: failure()
+        run: |
+          for f in src/test-suite.log test/test-suite.log; do
+            [ -f "$f" ] && { echo "::group::$f"; cat "$f"; echo "::endgroup::"; }
+          done
+          true
